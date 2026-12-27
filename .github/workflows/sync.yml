@@ -122,3 +122,16 @@ jobs:
             sleep $((i * 3))
           done
           echo "多次重试仍无法推送"; exit 1
+
+      # 数据有变更时，同步部署到 Cloudflare Pages（Direct Upload 模式）
+      - name: 部署到 Cloudflare Pages
+        if: steps.verify.outputs.changed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "缺少密钥 CLOUDFLARE_API_TOKEN，跳过部署"
+            exit 0
+          fi
+          npm install --no-audit --no-fund
+          npx wrangler pages deploy . --project-name=jasna-ltx --branch=main --commit-dirty=true

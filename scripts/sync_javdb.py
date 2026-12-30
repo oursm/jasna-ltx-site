@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+from urllib.parse import urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data", "movies.json")
@@ -196,6 +197,8 @@ def parse_detail(html, url):
         "code": code,
         "comments": 0,
         "cover": proxy_wrap(cover),
+        "cover_status": "ready" if cover else "absent",
+        "cover_checked_at": int(time.time() * 1000),
         "date": date,
         "director": director,
         "genres": genres,
@@ -291,6 +294,7 @@ def main():
 
     # 补录：给缺少字幕信息的记录查一次（记录已查过的，逐批覆盖）
     filled = 0
+    cover_fixed = 0
     checked = set()
     try:
         checked = set(json.load(open(SUBCHK, encoding="utf-8")).get("checked") or [])
@@ -339,13 +343,47 @@ def main():
             log("   写已查记录失败:", str(e)[:50])
         log("补录字幕:", filled, " 累计已查:", len(checked))
 
+        # 补抓缺封面的存量记录：仅覆盖空 cover 且距上次检查超过 24h 的条目
+        cover_fixed = 0
+        cover_checked = 0
+        now_ms = int(time.time() * 1000)
+        for x in items:
+            if cover_checked >= args.backfill:
+                break
+            if (x.get("cover") or "").strip():
+                continue
+            last = x.get("cover_checked_at") or 0
+            if now_ms - last < 24 * 3600 * 1000:
+                continue
+            code3 = (x.get("code") or "").upper()
+            url3 = x.get("url") or ""
+            if not code3 or not url3:
+                continue
+            cover_checked += 1
+            html3, _ = fetch(urlparse(url3).path, timeout=20)
+            if not html3:
+                # 抓取失败：保持 fetching，不更新检查时间，下轮再试
+                x["cover_status"] = "fetching"
+                continue
+            m3 = re.search(r'<img[^>]+src="(https://c\d\.jdbstatic\.com/covers/[^"]+)"', html3)
+            if m3:
+                x["cover"] = proxy_wrap(m3.group(1))
+                x["cover_status"] = "ready"
+                cover_fixed += 1
+                log("   补封面 %-12s %s" % (code3, x["cover"][-40:]))
+            else:
+                x["cover_status"] = "absent"
+            x["cover_checked_at"] = int(time.time() * 1000)
+            time.sleep(0.3)
+        log("补抓封面:", cover_fixed, " 检查:", cover_checked)
+
     log("本次新增:", len(added))
     if args.dry_run:
         if added:
             log("样例:", json.dumps(added[0], ensure_ascii=False)[:400])
         return 0
-    if not added and filled == 0:
-        log("SYNC_STATUS=ok candidates=%d added=0 filled=0" % len(ids))
+    if not added and filled == 0 and cover_fixed == 0:
+        log("SYNC_STATUS=ok candidates=%d added=0 filled=0 cover_fixed=0" % len(ids))
         return 0
 
     data["items"] = added + items
@@ -357,7 +395,7 @@ def main():
     json.dump(data, open(DATA, "w", encoding="utf-8"),
               ensure_ascii=False, separators=(",", ":"))
     log("已写入，总条数:", len(data["items"]))
-    log("SYNC_STATUS=ok candidates=%d added=%d filled=%d" % (len(ids), len(added), filled))
+    log("SYNC_STATUS=ok candidates=%d added=%d filled=%d cover_fixed=%d" % (len(ids), len(added), filled, cover_fixed))
     return 0
 
 
